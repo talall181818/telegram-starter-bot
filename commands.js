@@ -194,4 +194,3 @@ export function registerCommands(bot) {
       "ماسح Smarty غير مفعّل حالياً لعدم توفر مصدر أسعار مباشر موثوق."
     )
   );
-}
