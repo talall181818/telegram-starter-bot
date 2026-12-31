@@ -1,10 +1,34 @@
+
 import axios from "axios";
+import { InlineKeyboard } from "grammy";
 
 const KEY = process.env.TWELVEDATA_API_KEY;
-const subscribers = new Set();
 
-let timer = null;
-let lastAlert = "";
+function menu() {
+  return new InlineKeyboard()
+    .text("💱 EUR/USD", "eurusd").row()
+    .text("📊 Smarty", "smarty").row()
+    .text("📈 AI Index", "ai");
+}
+
+function durations() {
+  return new InlineKeyboard()
+    .text("30 ثانية", "time:30")
+    .text("60 ثانية", "time:60")
+    .text("120 ثانية", "time:120").row()
+    .text("رجوع", "menu");
+}
+
+function ema(values, period) {
+  const k = 2 / (period + 1);
+  let result = values[0];
+
+  for (let i = 1; i < values.length; i++) {
+    result = values[i] * k + result * (1 - k);
+  }
+
+  return result;
+}
 
 function analyze(values) {
   const rows = values.slice(0, -1);
@@ -14,24 +38,17 @@ function analyze(values) {
     throw new Error("بيانات الشموع غير كافية");
   }
 
-  const ema = (a, n) => {
-    const k = 2 / (n + 1);
-    let v = a[0];
-
-    for (let i = 1; i < a.length; i++) {
-      v = a[i] * k + v * (1 - k);
-    }
-
-    return v;
-  };
+  const e9 = ema(closes.slice(-30), 9);
+  const e21 = ema(closes.slice(-40), 21);
 
   let gain = 0;
   let loss = 0;
 
   for (let i = closes.length - 14; i < closes.length; i++) {
-    const d = closes[i] - closes[i - 1];
-    if (d > 0) gain += d;
-    else loss -= d;
+    const change = closes[i] - closes[i - 1];
+
+    if (change > 0) gain += change;
+    else loss -= change;
   }
 
   const rsi = loss === 0
@@ -40,9 +57,6 @@ function analyze(values) {
 
   const last = rows.at(-1);
   const prev = rows.at(-2);
-
-  const e9 = ema(closes.slice(-30), 9);
-  const e21 = ema(closes.slice(-40), 21);
 
   let up = 0;
   let down = 0;
@@ -65,25 +79,26 @@ function analyze(values) {
   if (rsi < 30) up += 10;
   if (rsi > 70) down += 10;
 
+  const ready =
+    Math.max(up, down) >= 75 &&
+    Math.abs(up - down) >= 20;
+
   return {
-    side: up >= down ? "UP" : "DOWN",
-    score: Math.max(up, down),
     up,
     down,
     rsi,
     price: +last.close,
-    time: last.datetime,
-    ready: Math.max(up, down) >= 75 &&
-      Math.abs(up - down) >= 20
+    side: up > down ? "شراء UP" : "بيع DOWN",
+    ready
   };
 }
 
-async function getSignal() {
+async function getEURUSD() {
   if (!KEY) {
-    throw new Error("أضف TWELVEDATA_API_KEY");
+    throw new Error("مفتاح Twelve Data غير موجود");
   }
 
-  const { data } = await axios.get(
+  const response = await axios.get(
     "https://api.twelvedata.com/time_series",
     {
       params: {
@@ -96,102 +111,105 @@ async function getSignal() {
     }
   );
 
-  if (!Array.isArray(data.values)) {
-    throw new Error(data.message || "لم تصل البيانات");
+  if (!Array.isArray(response.data.values)) {
+    throw new Error(
+      response.data.message || "تعذر جلب الأسعار"
+    );
   }
 
-  return analyze([...data.values].reverse());
-}
+  const values = [...response.data.values].reverse();
 
-function message(s) {
-  return `🔎 Masaad Scanner — EUR/USD
-
-الاتجاه: ${s.side === "UP" ? "🟢 شراء UP" : "🔴 بيع DOWN"}
-قوة الإشارة: ${s.score}/100
-السعر: ${s.price}
-RSI 14: ${s.rsi.toFixed(2)}
-الشمعة: ${s.time}
-
-⚠️ إشارة احتمالية وليست ضماناً للربح.
-المصدر Twelve Data وقد يختلف عن ExpertOption OTC.`;
-}
-
-async function scan(bot, chat) {
-  const s = await getSignal();
-
-  const msg = s.ready
-    ? message(s)
-    : `🔎 Masaad Scanner — EUR/USD
-لا توجد فرصة قوية الآن.
-قوة الأعلى: ${s.score}/100
-RSI: ${s.rsi.toFixed(2)}`;
-
-  if (chat) {
-    return bot.api.sendMessage(chat, msg);
-  }
-
-  if (s.ready) {
-    const key = s.side + s.time;
-
-    if (key !== lastAlert) {
-      lastAlert = key;
-
-      for (const id of subscribers) {
-        await bot.api.sendMessage(id, message(s))
-          .catch(console.error);
-      }
-    }
-  }
+  return analyze(values);
 }
 
 export function registerCommands(bot) {
-  const startTimer = () => {
-    if (!timer) {
-      timer = setInterval(
-        () => scan(bot).catch(e => console.error("Scan:", e.message)),
-        60000
-      );
-    }
-  };
 
   bot.command("start", async ctx => {
-    subscribers.add(ctx.chat.id);
-    startTimer();
-
     await ctx.reply(
-      "مرحباً بك في بوت مساعد Masaad Scanner.\n\n" +
-      "/scan فحص الآن\n" +
-      "/subscribe تفعيل التنبيهات\n" +
-      "/unsubscribe إيقاف التنبيهات\n" +
-      "/eurusd تحليل اليورو دولار\n" +
-      "/smart حالة Smarty"
+      "🤖 أهلاً بك في Masaad Scanner\n\nاختر السوق:",
+      { reply_markup: menu() }
     );
   });
 
-  bot.command("subscribe", async ctx => {
-    subscribers.add(ctx.chat.id);
-    startTimer();
-    await ctx.reply("تم تفعيل تنبيهات EUR/USD.");
+  bot.command("help", async ctx => {
+    await ctx.reply(
+      "اختر السوق ثم مدة التحليل.\nالبوت يعطي إشارات احتمالية فقط ولا ينفذ صفقات."
+    );
   });
 
-  bot.command("unsubscribe", async ctx => {
-    subscribers.delete(ctx.chat.id);
-    await ctx.reply("تم إيقاف التنبيهات.");
+  bot.command("ping", async ctx => {
+    await ctx.reply("🟢 Masaad يعمل بنجاح");
   });
 
-  bot.command(["scan", "eurusd"], async ctx => {
-    await ctx.reply("جارٍ فحص EUR/USD...");
+  bot.callbackQuery("menu", async ctx => {
+    await ctx.answerCallbackQuery();
+
+    await ctx.editMessageText(
+      "اختر السوق للتحليل:",
+      { reply_markup: menu() }
+    );
+  });
+
+  bot.callbackQuery("eurusd", async ctx => {
+    await ctx.answerCallbackQuery();
+
+    await ctx.editMessageText(
+      "💱 EUR/USD\nاختر مدة التحليل:",
+      { reply_markup: durations() }
+    );
+  });
+
+  bot.callbackQuery("smarty", async ctx => {
+    await ctx.answerCallbackQuery();
+
+    await ctx.editMessageText(
+      "📊 Smarty\nمصدر الأسعار المباشر غير مربوط حالياً.",
+      { reply_markup: menu() }
+    );
+  });
+
+  bot.callbackQuery("ai", async ctx => {
+    await ctx.answerCallbackQuery();
+
+    await ctx.editMessageText(
+      "📈 AI Index\nمصدر الأسعار المباشر غير مربوط حالياً.",
+      { reply_markup: menu() }
+    );
+  });
+
+  bot.callbackQuery(/^time:(30|60|120)$/, async ctx => {
+    await ctx.answerCallbackQuery();
+
+    const seconds = ctx.callbackQuery.data.split(":")[1];
+
+    await ctx.editMessageText("⏳ جارٍ تحليل EUR/USD...");
 
     try {
-      await scan(bot, ctx.chat.id);
-    } catch (e) {
-      await ctx.reply("تعذر الفحص: " + e.message);
+      const result = await getEURUSD();
+
+      const direction = result.ready
+        ? result.side
+        : "انتظار";
+
+      await ctx.editMessageText(
+        `🤖 Masaad Scanner\n\n` +
+        `💱 السوق: EUR/USD\n` +
+        `📊 الاتجاه: ${direction}\n\n` +
+        `🟢 قوة الشراء: ${result.up}/100\n` +
+        `🔴 قوة البيع: ${result.down}/100\n` +
+        `💰 السعر: ${result.price}\n` +
+        `📉 RSI: ${result.rsi.toFixed(2)}\n` +
+        `⏱ المدة المختارة: ${seconds} ثانية\n\n` +
+        `⚠️ إشارة احتمالية وليست ضماناً للربح.\n` +
+        `المصدر Twelve Data وليس ExpertOption OTC.`,
+        { reply_markup: menu() }
+      );
+
+    } catch (error) {
+      await ctx.editMessageText(
+        "❌ تعذر التحليل:\n" + error.message,
+        { reply_markup: menu() }
+      );
     }
   });
-
-  bot.command("smart", ctx =>
-    ctx.reply(
-      "ماسح Smarty غير مفعّل حالياً لعدم توفر مصدر أسعار مباشر موثوق."
-    )
-  );
 }
